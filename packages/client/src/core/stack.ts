@@ -28,7 +28,8 @@ import {
 } from "@docstack/shared";
 
 import { SystemDoc, Patch, PatchJob, ClassModel, Document, RelationDocument, AccessScopeModel, isRelation, StackSession } from "@docstack/shared";
-import { assertJobReference, assertTriggerReference, Handler } from "@docstack/shared";
+import { assertJobReference, assertTriggerReference, Handler, RuntimeEvaluator } from "@docstack/shared";
+import { functionEvaluator, resolveEvaluator, RuntimeHandlerUnavailableError } from "./runtime/index.js";
 import { createSessionView } from "./session.js";
 import type { SessionView } from "./session.js";
 import { mergePatchSchema } from "@docstack/shared";
@@ -81,6 +82,7 @@ const DOCSTACK_OPTION_KEYS: readonly string[] = [
     "accessKeys",
     "logLevel",
     "handlers",
+    "runtime",
 ];
 
 /**
@@ -241,6 +243,14 @@ class ClientStack extends Stack {
      * nowhere is refused when the stack opens (`ports.md` §5.3).
      */
     private handlers: Readonly<Record<string, Handler>> = Object.freeze({});
+    /**
+     * Who evaluates runtime handler bodies, or `null` for a stack that evaluates none.
+     *
+     * The engine's own in-process evaluator by default, which is the behaviour that
+     * existed before the seam did. `StackOptions.runtime` replaces or removes it
+     * (`ports.md` §5.2).
+     */
+    private runtimeEvaluator: RuntimeEvaluator | null = functionEvaluator;
     /** The current application version string. */
     appVersion: string = "0.0.1";
     /**
@@ -389,6 +399,7 @@ class ClientStack extends Stack {
         this.connection = conn;
         this.options = options;
         this.handlers = Object.freeze({ ...(options?.handlers ?? {}) });
+        this.runtimeEvaluator = resolveEvaluator(options?.runtime);
         this.cryptoEngineDisabled = Boolean(options?.disableCryptoEngine);
         // An explicit name wins: a stack opened on a connection string that is not
         // `db-<name>` (a URL, an adapter-specific handle) has no name to derive.
@@ -1701,10 +1712,20 @@ class ClientStack extends Stack {
                 }
                 await handler.fn(facade as any, job.params ?? {}, context);
             } else {
-                // Runtime: the ~Job convention, verbatim - content defines
-                // execute(stack, params, job).
-                const fn = new Function("stack", "params", "job", `"use strict"; ${job.content}; return execute(stack, params, job);`);
-                await fn(facade, job.params ?? {}, context);
+                // Runtime: source that arrived in the patch, evaluated by whoever this
+                // stack installed rather than here (`ports.md` §5.2).
+                if (!this.runtimeEvaluator) {
+                    throw new RuntimeHandlerUnavailableError(
+                        "job", job.name, `patch '${patch.version}' ${phase}`
+                    );
+                }
+                await this.runtimeEvaluator.evaluateJob({
+                    source: job.content ?? "",
+                    name: job.name,
+                    job: context,
+                    stack: facade as any,
+                    params: job.params ?? {},
+                });
             }
             receipt.status = "SUCCESS";
         } catch (error: any) {
@@ -2287,6 +2308,17 @@ class ClientStack extends Stack {
      * @returns The handler, or `undefined` when this build does not register it.
      */
     public getHandler = (name: string): Handler | undefined => this.handlers[name];
+
+    /**
+     * The evaluator for runtime handler bodies, or `null` when this stack has none.
+     *
+     * Read per invocation by whatever is about to evaluate a body, rather than captured
+     * when a Trigger is built: a Class outlives the call that built it, and two stacks in
+     * one application may legitimately have different evaluators.
+     *
+     * @returns The installed evaluator, or `null`.
+     */
+    public getRuntimeEvaluator = (): RuntimeEvaluator | null => this.runtimeEvaluator;
 
     /**
      * Checks that a named handler is registered, and is the right kind.

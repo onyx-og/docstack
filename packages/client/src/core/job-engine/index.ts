@@ -1,5 +1,6 @@
 import type ClientStack from "../stack.js";
 import type { JobModel, JobRunModel, JobStatus, JobTriggerType, StackSession } from "@docstack/shared";
+import { RuntimeHandlerUnavailableError } from "../runtime/index.js";
 
 /**
  * Calculates a SHA-256 hash of the given content.
@@ -64,14 +65,37 @@ export class Job {
     }
 
     /**
-     * Hydrates the job content into an executable function.
-     * The job content must define an `execute(stack, params, job)` function.
+     * Runs the job's content through whichever evaluator the stack installed.
+     *
+     * A `~Job`'s `content` is JavaScript stored in a document, and it replicates - the
+     * same hazard as a trigger's `run`, with the scheduler running it unattended on top.
+     * So it resolves the same way: the engine decides when a job runs, what it is given
+     * and what its result means, and evaluating the string is somebody else's job
+     * (`ports.md` §5.2, `core/runtime/index.ts`).
+     *
+     * `session` is the fourth argument of `execute`: the StackSession the run was started
+     * under (a trigger's write, a host's API request), or undefined for a scheduled or
+     * manual run with none (ADR-0046). The third is this job's own document, which bodies
+     * read `defaultParams` and `metadata` off.
+     *
+     * @param params - The resolved parameters for this run.
+     * @param session - The session the run was started under, if any.
+     * @returns Whatever the body returned; `metadata` is read off it.
+     * @throws {RuntimeHandlerUnavailableError} If the stack evaluates no runtime bodies.
      */
-    private hydrate() {
-        // `session` is the fourth argument of `execute`: the StackSession the run was
-        // started under (a trigger's write, a host's API request), or undefined for a
-        // scheduled or manual run with none (ADR-0046).
-        return new Function("stack", "params", "job", "session", `"use strict"; ${this.model.content}; return execute(stack, params, job, session);`);
+    private async evaluate(params: Record<string, any>, session?: StackSession): Promise<any> {
+        const evaluator = this.stack.getRuntimeEvaluator();
+        if (!evaluator) {
+            throw new RuntimeHandlerUnavailableError("job", this.model.name, `job '${this.model._id}'`);
+        }
+        return await evaluator.evaluateJob({
+            source: this.model.content,
+            name: this.model.name,
+            job: this.model,
+            stack: this.stack as any,
+            params,
+            session,
+        });
     }
 
     private async hasRunningInstance() {
@@ -170,9 +194,8 @@ export class Job {
             run.startTime = now();
             run = await this.persistRun(run);
 
-            const executor = this.hydrate();
             const params = { ...(this.model.defaultParams || {}), ...(runtimeArgs || {}) };
-            const result = await executor(this.stack, params, this.model, session);
+            const result = await this.evaluate(params, session);
             const finalMetadata = (result && result.metadata) || this.model.metadata;
 
             if (finalMetadata) {

@@ -345,11 +345,41 @@ was unhandled and `ready` simply never fired - so the error existed and no appli
 could see it. Fixed alongside, as an `error` event and a `failed` entry in `ready`'s
 detail.
 
-What is **not** built, and does not block anything above: §5.2's optional runtime plugin.
-The client still evaluates `run` and `content` itself with `new Function`, so rule 1's
-"refuse writes when no runtime plugin is installed" has nothing to fire on yet - this host
-always has one. Extracting the evaluator into a sandboxed package per platform is the
-remaining work, and §5.3's table is already written for the day it exists.
+**The seam landed 2026-11-28.** Evaluating a body is now behind a `RuntimeEvaluator` the
+stack is given (`StackOptions.runtime`), and the three places that used to call
+`new Function` themselves - `Trigger`, the patch-job runner and the `~Job` engine - ask for
+it instead. The engine still ships an in-process evaluator and installs it by default, so
+behaviour is unchanged; `runtime: null` installs none, and a runtime body then refuses with
+a typed `RuntimeHandlerUnavailableError` rather than running. §5.1's resolution order is
+unaffected: a compiled handler is a lookup and never reaches an evaluator.
+
+**What the extraction found, which changes the order of what comes next.** The engine's own
+datamodel depends on the runtime layer in three places, chained: `~User` carries two `run`
+triggers, and the second (`auto-wrap-document-key`) calls `stack.jobEngine.executeJob` on
+the `~Job` `Job-Auth-Classic`, whose `content` is another body. **Password authentication is
+implemented as replicated JavaScript.** So:
+
+- `runtime: null` does not open a stack at all today - it fails while the system patches
+  apply. §5.2's claim that an application can be *unable* to execute end-user code is not
+  reachable until those three are compiled handlers.
+- More important for §5.2 itself: a sandbox that must keep the engine's own bodies working
+  has to expose `cryptoEngine`, `db.get` and the job engine to **every** body, which is
+  most of what a sandbox exists to withhold. Converting the system bodies is therefore a
+  **prerequisite for a meaningfully restricted sandbox**, not a tidy-up after one.
+- What a host can do today is *wrap* the shipped evaluator - delegate the bodies it ships,
+  refuse the rest. That closes the path by which a replicated class document executes,
+  without waiting for either of the above, and is tested.
+
+Also found, pre-existing and unrelated to the seam: `auto-wrap-document-key` reads the
+auth job's result without checking its status (`run.finalMetadata?.derivedKey`), and
+`executeJob` records a failed run and *returns* it rather than throwing. So any failure of
+that job becomes `Cannot read properties of undefined (reading 'length')` from inside
+`wrapDocumentKey`, instead of saying the auth job failed. Worth a guard and a named error.
+
+Still not built: §5.2's sandbox itself, and the separate package. The seam is what makes
+both a swap rather than a rewrite - and `core/runtime/index.ts` is the module that moves
+out, which is the move that makes "does this build evaluate strings?" answerable from a
+dependency list.
 
 ## 6. Postgres store — requirements that must hold
 

@@ -326,6 +326,16 @@ export type StackOptions = {
     plugins?: PouchDB.Plugin[],
     patches?: Patch[];
     /**
+     * Who evaluates **runtime** handler bodies - a `run` string on a trigger, a
+     * `content` string on a patch job (`ports.md` §5.2).
+     *
+     * Omitted, the engine uses its own in-process evaluator, which is today's behaviour
+     * exactly: `new Function`, full application authority, no limits. `null` installs
+     * none, and a runtime body then refuses rather than running - which is what an
+     * application that must not execute code it did not ship passes.
+     */
+    runtime?: RuntimeEvaluator | null;
+    /**
      * The compiled handlers this build registers, by name - `model.handlers` from
      * `defineModel` (`proposal.md` §13).
      *
@@ -464,6 +474,91 @@ export interface TriggerModel {
  * It is now asynchronous by default.
  */
 export type TriggerRunFunction = (document: Document, classObj?: Class, stack?: Stack, session?: StackSession) => Document | Promise<Document>;
+
+/** What a runtime trigger body is evaluated against. */
+export type RuntimeTriggerInput = {
+    /** The body, as the class document carries it. */
+    source: string;
+    /** Which trigger this is, for diagnostics and limits. */
+    trigger: { name: string; order: "before" | "after"; className?: string };
+    /** The document the trigger is to return, changed or not. */
+    document: Document;
+    /**
+     * The live class and stack, and the session the write runs under.
+     *
+     * Present for an **in-process** evaluator, which is what the engine ships with and
+     * what today's `run` bodies expect - they reach the stack, and many do. A sandboxed
+     * evaluator cannot hand a live object across its boundary: it offers a
+     * capability-limited facade or nothing (`ports.md` §5.1, §5.3 rule 2), so a body that
+     * reaches the stack behaves differently under one. That difference is the evaluator's
+     * to declare, not to hide - see {@link RuntimeEvaluator.sandboxed}.
+     */
+    classObj?: Class;
+    stack?: Stack;
+    session?: StackSession;
+};
+
+/** What a runtime job body is evaluated against. */
+export type RuntimeJobInput = {
+    /** The body, which must define `execute(stack, params, job, session)`. */
+    source: string;
+    /** Names the job in diagnostics and in a failure. */
+    name: string;
+    /**
+     * The third argument the body receives, passed through unchanged.
+     *
+     * Deliberately opaque: the two callers have different conventions and both are
+     * load-bearing. A patch job is given `{ name, phase, version }` (ADR-0044); a `~Job`
+     * is given its own document, and bodies read `defaultParams` and `metadata` off it.
+     * Narrowing this to one shape would quietly take fields away from one of them.
+     */
+    job: unknown;
+    /** The stack the job writes through - a transaction-scoped facade, for a patch job. */
+    stack: Stack;
+    /** The job's resolved parameters. */
+    params: { [key: string]: any };
+    /** The session the run was started under, or `undefined` for a scheduled one (ADR-0046). */
+    session?: StackSession;
+};
+
+/**
+ * Evaluates a **runtime** handler body - the second resolver of `ports.md` §5.1.
+ *
+ * A runtime handler is source that arrived as data: an end user's trigger, an
+ * admin-defined job. Resolving it means evaluating a string, which is the one thing the
+ * engine deliberately does not do itself. The engine owns everything around it - which
+ * handler runs, in what order, against what document, inside which transaction, and what
+ * a fault does to the write - and calls an evaluator for the evaluation alone.
+ *
+ * That split is what makes "can this build execute code that was not in it?" a question
+ * about dependencies rather than about behaviour, and what lets a sandbox be swapped in
+ * per host without the engine changing (`ports.md` §5.2).
+ *
+ * Compiled handlers never come through here: they are functions this build registered,
+ * and resolving one is a lookup (`proposal.md` §13).
+ */
+export type RuntimeEvaluator = {
+    /** Names the evaluator in diagnostics, so a failure says which one answered. */
+    readonly name: string;
+    /**
+     * Whether bodies are isolated from the application.
+     *
+     * `false` is the honest answer for an in-process evaluator: `new Function` is not a
+     * sandbox - a body runs with the authority of the application that loaded it, and
+     * class documents replicate. Declared rather than assumed so a host can report it,
+     * and so swapping a sandbox in is a visible change in what a body may reach.
+     */
+    readonly sandboxed: boolean;
+    /** Runs a trigger body and resolves to the document it returns. */
+    evaluateTrigger: (input: RuntimeTriggerInput) => Promise<Document>;
+    /**
+     * Runs a job body and resolves to whatever it returned.
+     *
+     * A patch job's effect is its writes and its return value is unused; a `~Job`'s
+     * return value is read for `metadata`, so it has to come back.
+     */
+    evaluateJob: (input: RuntimeJobInput) => Promise<unknown>;
+};
 
 export interface JobModel extends Document {
     "~class": "~Job";

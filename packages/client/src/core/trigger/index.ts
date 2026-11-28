@@ -1,7 +1,8 @@
 import {
-    Class, Document, Handler, Trigger as Trigger_, TriggerModel, TriggerRunFunction,
-    StackSession,
+    Class, Document, Handler, RuntimeEvaluator, Trigger as Trigger_, TriggerModel,
+    TriggerRunFunction, StackSession,
 } from "@docstack/shared";
+import { RuntimeHandlerUnavailableError } from "../runtime/index.js";
 
 /**
  * A trigger, resolved from its model.
@@ -12,9 +13,9 @@ import {
  *   stack. Nothing is evaluated from a string, so this is the form that works on a host
  *   with no interpreter.
  * - `jobId`, a `~Job` document run through the job engine.
- * - `run`, the **runtime** form: JavaScript source hydrated with `new Function`. Kept
- *   because end users define triggers, and this client is effectively the runtime plugin
- *   `ports.md` §5.2 describes.
+ * - `run`, the **runtime** form: JavaScript source, evaluated by whichever evaluator the
+ *   stack installed (`core/runtime/index.ts`). Kept because end users define triggers.
+ *   Nothing is evaluated here - this class decides *which* resolver answers, never how.
  *
  * A model states exactly one of the three - enforced when a patch writes it
  * (`ClientStack.assertPatchHandlers`). Stored history is read leniently here, in the
@@ -90,23 +91,35 @@ export class Trigger extends Trigger_ {
                 return document;
             }
         } else if (model.run) {
-            // Hydrate the run function from the string.
-            try {
-                // Use 'new Function()' for secure, sandboxed execution.
-                // We pass dependencies as explicit arguments to the function's scope.
-                // The `this` context is not used to prevent unwanted access.
-                // `session` is the fourth argument: the StackSession the write runs
-                // under, or undefined for a write with no session (ADR-0046).
-                this.run = new Function('document', 'classObj', 'stack', 'session', `
-                    "use strict";
-                    // The developer's code is placed here.
-                    return (async () => {
-                        ${model.run}
-                    })();
-                `) as TriggerRunFunction;
-            } catch (error) {
-                throw new Error(`Failed to hydrate trigger '${model.name}': ${error}`);
-            }
+            const source = model.run;
+            // Evaluated by whoever the stack installed, not here: a body is source that
+            // arrived as data, and evaluating a string is the one thing the engine does
+            // not do itself (`ports.md` §5.2, `core/runtime/index.ts`). Resolved per
+            // invocation for the same reason the compiled branch is - a Class is often
+            // built before it is attached to a stack - and because an application may
+            // legitimately open two stacks with different evaluators.
+            this.run = async (document, callClass, callStack, session) => {
+                const stack: any = callStack ?? this.classObj?.getStack();
+                const evaluator = stack?.getRuntimeEvaluator?.() as RuntimeEvaluator | null | undefined;
+                if (!evaluator) {
+                    throw new RuntimeHandlerUnavailableError(
+                        "trigger", model.name,
+                        `class '${this.classObj?.getName() ?? "?"}'`
+                    );
+                }
+                return await evaluator.evaluateTrigger({
+                    source,
+                    trigger: {
+                        name: model.name,
+                        order: model.order,
+                        className: this.classObj?.getName(),
+                    },
+                    document,
+                    classObj: callClass ?? this.classObj,
+                    stack,
+                    session,
+                });
+            };
         }
     }
 

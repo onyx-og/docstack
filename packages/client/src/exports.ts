@@ -181,6 +181,17 @@ export { defineClass, defineModel, a, attributeSpecToZod } from "@docstack/share
  */
 export { foldPatchChain, diffModel, mergePatchSchema, canonicalJson } from "@docstack/shared";
 export { defineHandler, assertTriggerReference, assertJobReference } from "@docstack/shared";
+/**
+ * The runtime handler layer (`ports.md` §5.2): a trigger's `run` or a job's `content` is
+ * source that arrived as data, and evaluating it is the one thing the engine hands off.
+ *
+ * `functionEvaluator` is what a stack uses unless told otherwise - `new Function`, in the
+ * application's own realm, declaring `sandboxed: false` because that is the truth. It is
+ * exported so an application can *wrap* it: delegating the bodies it trusts and refusing
+ * the rest is a policy a host can apply today, without waiting for a sandbox.
+ */
+export { functionEvaluator, RuntimeHandlerUnavailableError } from "./core/runtime/index.js";
+export type { RuntimeEvaluator, RuntimeTriggerInput, RuntimeJobInput } from "@docstack/shared";
 export type {
     Handler, HandlerKind, TriggerHandler, TriggerHandlerContext, JobHandler, DeclaredTrigger,
 } from "@docstack/shared";
