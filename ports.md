@@ -276,8 +276,17 @@ reference in order:
 2. **Runtime handlers** — definitions stored in documents (end-user triggers, admin-defined
    jobs), resolved **only if a runtime plugin is installed**.
 
-Both kinds see the same handler signature and the same capability-limited stack facade
-(the existing patch-job facade, ADR-0044, is the model for it).
+Both kinds see the same handler signature and the same **semantics** - ordering, what the
+document looks like, transaction visibility, how a failure propagates (§5.3 rule 3). They
+do **not** see the same authority: §5.5 restricts a runtime body and leaves a compiled one
+alone, for the reason given there.
+
+**Correction (2026-11-28).** This section used to name the existing patch-job facade as the
+model for that. It is not one: `createPatchJobStack` is `Object.create(stack)`, so
+everything it does not override delegates straight to the real stack, and its own comment
+says reads are **system-level on purpose** - "never the policy-filtered pipeline", because
+a migration runs before any session exists. It is a transaction overlay, not a
+restriction. What a limited facade should actually be is §5.5.
 
 ### 5.2 The runtime is an optional plugin
 
@@ -315,8 +324,8 @@ failure mode — an unresolvable reference — and both fail closed, at differen
    same writes and replication propagates the divergence. Runtime jobs on such a host stay
    pending, not skipped.
 2. **Runtime definitions are untrusted input.** They arrive as replicated documents:
-   - execute with only the stack facade; no network, filesystem or host access unless the
-     app grants a named capability;
+   - execute with only the stack facade, under the authority §5.5 sets; no network,
+     filesystem or host access unless the app grants a named capability;
    - enforce time and memory limits per invocation;
    - **authorship**: accept runtime definitions only from the app's own patches or from a
      role the app designates, until writer authentication exists. Revision signatures are
@@ -380,6 +389,117 @@ Still not built: §5.2's sandbox itself, and the separate package. The seam is w
 both a swap rather than a rewrite - and `core/runtime/index.ts` is the module that moves
 out, which is the move that makes "does this build evaluate strings?" answerable from a
 dependency list.
+
+### 5.5 What a handler may reach (direction, 2026-11-28)
+
+§5.3 rule 2 says a runtime body executes "with only the stack facade". That leaves the
+question this section answers: **with whose authority?** It matters most for the sandbox,
+because a sandbox that has to keep the engine's own bodies working ends up exposing
+everything they need to every body, which is most of what a sandbox exists to withhold.
+
+#### There is one access-control vocabulary, and it is cryptographic
+
+ADR-0045's single-vocabulary ruling: the monotone attribute formula on an
+`~AccessScope` is DocStack's one access-control language, **enforced by encryption**. A
+device whose attribute key does not satisfy a scope's `policyString` holds the ciphertext
+and cannot open it. The older JS-rule engine is retired - `~Policy` documents are inert
+legacy data and nothing evaluates them.
+
+A **session is the keyring**: its material is what admits scope CEKs, and clearing it
+seals encrypted reads (`client/src-test/query-auth.test.ts` pins this).
+
+#### A handler's data authority is a narrowed keyring, not a narrowed API
+
+This is the ruling this section makes. A handler's read and write authority over content is
+expressed as the scopes its keyring admits, not as a list of methods it may call.
+
+Three reasons, in the order they matter:
+
+1. **It cannot be circumvented.** A body may call `get` as often as it likes; attributes in
+   scopes its keyring does not admit come back as opaque blobs. There is no check to get
+   around, because there is no check - the data is sealed.
+2. **It is identical on every platform, and survives this proposal.** A facade restriction
+   has to be re-implemented inside the Worker sandbox, inside QuickJS, inside a Wasm
+   runtime, and again in the Rust core - and re-audited each time. A keyring restriction is
+   the same thing everywhere, because it is about which keys are held rather than which
+   functions are reachable. It is the one part of the handler design that the port does not
+   have to rebuild.
+3. **The machinery is already running.** There is a per-scope keyring with read and
+   read-only modes (`isScopeWritable`, `unlockedScopeIds`), and `patchBlockedByLock`
+   already performs the exact pattern for documents: a declared need, a keyring check, and
+   **deferral** when the need cannot be met, replayed on `unlockScopes`.
+
+#### Triggers inherit, jobs declare
+
+**A trigger runs with the authority of the write that fired it.** The write already carries
+a `StackSession` (ADR-0046) and the body already receives it as its fourth argument; the
+facade runs under that session. So a trigger can never exceed the user who caused it -
+least authority, from plumbing that exists, with nothing to declare and nothing to keep in
+step with the class model.
+
+Rejected alternative: *a trigger is administrative because authoring one is
+administrative*. True of a topology where you control who writes class documents, and
+false in general - class documents **replicate**, so "authored" does not mean "authored by
+someone you trust" until writer authentication exists. Implied administrative authority is
+what makes a planted trigger dangerous; inherited session authority makes it no more
+dangerous than the user it ran for.
+
+The sessionless cases need no answer: replication writes bypass triggers by design, and the
+patch chain is deliberately system-level because it runs before any session exists.
+
+**A job declares what it needs.** A scheduled run has no session to inherit from, so there
+is nothing else to go on. `PatchJob.requiresKey` is already this, in miniature: a declared
+capability the engine reads *before* deciding whether the job may run. The direction is to
+generalise that field rather than add a concept beside it - a declared need for the
+document key and for named scopes - and to answer an unmeetable declaration the way the
+engine already answers one: **defer and replay**, never run under-privileged and
+half-migrate. The exact spelling is open (§12.9).
+
+#### A compiled handler is not restricted, and that is not an inconsistency
+
+All of the above governs **runtime** bodies. A compiled handler is a function in the
+application's own build: as trusted as the code that registered it, reviewed by whoever
+reviews that code, versioned with it, and unable to arrive from a peer. Restricting it
+would buy nothing a linter would not, and would break the legitimate case of a handler
+written deliberately to do administrative work.
+
+§5.3 rule 3's "same semantics in both layers" is about **behaviour** - ordering,
+`before`/`after`, transaction visibility, error propagation - not about authority. A body
+that reads a scope it cannot open gets blobs either way; what differs is whether the
+keyring was narrowed before it ran. Stated here because §5.1's phrasing invited the other
+reading.
+
+The practical consequence is the one that matters for adoption: **the way to give a handler
+more than a runtime body may have is to compile it.** That is the same answer as for
+everything else about the two layers, and it is why §5.4's conversion of the engine's own
+bodies is the right move rather than a workaround.
+
+#### The operation half is a separate, smaller problem - and stays small
+
+Scopes govern *attributes*. They say nothing about whether a body may call `executeJob`,
+start a replication, destroy the database, or write to a class it was never about. That
+half is new work and does need a facade allow-list.
+
+It stays an **allow-list, not a language**. ADR-0045 ruled there is one access-control
+vocabulary; a second one for handler capabilities would contradict a decision already made,
+and a per-handler rule language is another body to evaluate - the problem this whole
+section is removing. For the same reason: **do not revive `~Policy`.** Its `rule` and
+`targetClass` fields look exactly like what is wanted here, which is the trap.
+
+#### What this does not close
+
+**Authorship.** Session inheritance bounds a planted trigger's blast radius; it does not
+stop attacker-authored code from acting *as* the user whose write fired it. Only writer
+authentication closes that, and `ROADMAP.md` defers it to the crypto track. §5.3 rule 2's
+authorship clause stands unanswered.
+
+#### Consequence for sequencing
+
+This makes converting the engine's own runtime bodies (§5.4) a prerequisite rather than a
+tidy-up. Under this model they are the awkward cases: `Job-Auth-Classic` needs the document
+key and runs *while the stack opens*, before any session exists, so it can neither inherit
+a session nor sensibly declare scopes. Compiling the three takes them out of the sandbox's
+requirements entirely, which is what lets the facade be small enough to be worth having.
 
 ## 6. Postgres store — requirements that must hold
 
@@ -516,3 +636,12 @@ android app is held for it (`2.0.md` §4, §6); C# and Swift follow later; phase
    is what the android documents now record, since `SPIKE-NOTES.md` is the evidence for
    §2's verdict; deleting it is a separate call.
 8. Does the shipped line get a 1.0.0 cut before 2.0 work starts (`2.0.md` §5)?
+9. How does a job declare what it needs (§5.5)? `requiresKey?: boolean` generalised in
+   place - `requires?: { documentKey?: boolean; scopes?: string[] }` - or a separate field
+   beside it, with the old spelling kept as a shorthand? And does a declared scope a device
+   cannot open defer the job, or refuse the patch outright? Deferral matches what the
+   engine already does for the document key, which is the argument for it.
+10. What is on the facade's operation allow-list (§5.5)? The question is which of the
+    stack's own methods a body may reach at all, before authority is considered -
+    `executeJob`, `sync`, `destroyDb`, `applyPatch` and transaction control are the
+    candidates to refuse outright rather than to gate.
