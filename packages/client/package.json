@@ -23,6 +23,10 @@
     "./model": {
       "types": "./lib/model.d.ts",
       "default": "./lib/model.js"
+    },
+    "./sandbox": {
+      "types": "./lib/sandbox.d.ts",
+      "default": "./lib/sandbox.js"
     }
   },
   "src": "src/index.ts",

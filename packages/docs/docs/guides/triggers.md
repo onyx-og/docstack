@@ -166,6 +166,31 @@ stack opens - `defineModel({ classes, handlers })` collects them - or write the 
 
 Failing early and loudly is deliberate: the alternative is a write that silently skipped its trigger, and then two devices deriving different data from the same input. `docstack revision --check` runs the same check against your patch chain, so CI catches a handler renamed in code without a patch to match - which the model diff cannot see, because it compares schemas and triggers are not part of one.
 
+### Sandboxing a `run` body
+
+If you accept end-user trigger bodies, the engine's own evaluator is not what you want to run them with: `new Function` has the authority of your application and no time limit, so `while (true)` in a body hangs every device that received the class. `@docstack/client/sandbox` runs each body in a dedicated Web Worker with a watchdog:
+
+```typescript
+import { DocStack } from '@docstack/client';
+import { createWorkerEvaluator } from '@docstack/client/sandbox';
+
+const docstack = new DocStack({ name: 'blog', patches, runtime: createWorkerEvaluator({ timeoutMs: 500 }) });
+```
+
+A body that outruns its budget is terminated and its write refused, rather than applied without its trigger. The worker is a separate realm - no `window`, no DOM - and `fetch`, `XMLHttpRequest`, `WebSocket`, `indexedDB`, `importScripts` and `Worker` are shadowed before any body runs. That is hardening, not a proof: a body shares a realm with the prototypes those came from, and memory cannot be capped.
+
+The cost is that **nothing live crosses the boundary**. A body gets its document, its params, a `classObj` with the class name, and the session; `stack` throws on any access, naming what was reached for. So:
+
+| A body that... | Sandboxed |
+| :--- | :--- |
+| derives from its document - a slug, a total, a stamp | works unchanged |
+| throws to refuse the write | works unchanged |
+| reads or writes other documents through `stack` | **refused**, with a message saying to compile it |
+
+Which is the same answer as everywhere else: if a body needs the stack, it should be a [compiled handler](#compiled-handlers-a-trigger-with-no-body-in-the-document), where it is your own reviewed code rather than text in a replicated document.
+
+To evaluate *nothing*, pass `runtime: null`. A stack opens, authenticates and runs normally - the engine's own handlers are compiled - and any `run` or `content` body is refused.
+
 ### Jobs too
 
 A patch's one-shot migration takes the same form, which is what the generated stub suggests:

@@ -398,10 +398,43 @@ the job, the user and the run status.
 What a host can also do, and is tested: *wrap* the shipped evaluator - delegate the bodies
 it ships, refuse the rest.
 
-Still not built: §5.2's sandbox itself, and the separate package. The seam is what makes
-both a swap rather than a rewrite - and `core/runtime/index.ts` is the module that moves
-out, which is the move that makes "does this build evaluate strings?" answerable from a
-dependency list.
+**The browser sandbox landed 2026-11-29**: `@docstack/client/sandbox`'s
+`createWorkerEvaluator` is §5.2's browser row - a dedicated Web Worker per invocation with
+a watchdog - installed as `runtime` like any other evaluator, with the engine unchanged.
+That the engine is unchanged is the seam's return: a one-line swap at the stack's options.
+
+- **A runaway body is terminated.** `while (true)` in a trigger hangs the write pipeline
+  on every device under the in-process evaluator, with nothing to interrupt it; here it
+  exceeds its budget, the worker is terminated, and the write is refused (§5.3 rule 1).
+  Measured: the same suite takes 6 seconds sandboxed and 3 minutes in-process, because the
+  runaway test hangs until a test timeout.
+- **Network and storage handles are shadowed** before any body runs - `fetch`,
+  `XMLHttpRequest`, `WebSocket`, `indexedDB`, `importScripts`, `Worker` (which would
+  outlive the watchdog). Hardening, not a proof: the body shares a realm with the
+  prototypes they came from. SES `Compartment`s, §5.2's other option, are what close that.
+- **Time is enforced, memory is not.** The platform offers no way to cap a worker's heap;
+  §5.2 lists memory limits on the QuickJS row, where they exist.
+- **A body that reaches the stack is refused**, with a typed error naming what it reached
+  for. Nothing live crosses a worker boundary, so this is the sandbox's real cost and it is
+  §5.5's answer in practice: compile the handler. A body that *derives from its document* -
+  which is most of what triggers do - works unchanged, and a body that throws to refuse a
+  write still refuses it, so validating triggers are unaffected.
+- A body receives the document, its params, a `classObj` shim with the class name, and the
+  session. The session is safe to send because it is pure data: a principal, the scopes it
+  may open and whether the document key is open to it - an authority description, not key
+  material. Which is also what will carry authority when the facade is proxied (§5.5).
+
+Still not built:
+
+- **Node's evaluator.** `worker_threads`, §5.2's second row. `createWorkerEvaluator` is the
+  browser one and says so when there is no `Worker`.
+- **The proxied facade**, so a sandboxed body can reach the stack under the authority §5.5
+  describes. Blocked on §12.9 and §12.10, not on mechanism.
+- **The separate package**, and with it the audit property. Note what that property
+  actually needs, which is not this sandbox: it is `functionEvaluator` moved out of the
+  client *and* the default changed from "installed" to "none". Both are breaking, and
+  `2.0.md` §3 already promises them. The sandbox being its own entry means an application
+  that does not import it does not carry it, which is the practical half.
 
 ### 5.5 What a handler may reach (direction, 2026-11-28)
 

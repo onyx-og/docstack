@@ -72,4 +72,15 @@ export default [
         output: { file: 'lib/model.js', format: 'es', inlineDynamicImports: true },
         plugins: plugins({ browser: false }),
     },
+    {
+        // `@docstack/client/sandbox`: the Worker-backed runtime evaluator (`ports.md`
+        // §5.2). Its own entry so that an application which does not sandbox - or which
+        // evaluates nothing at all - never carries the worker source, and so that
+        // importing it is a visible decision rather than a side effect of importing the
+        // client. It touches no storage layer either, so `browser: false` as above.
+        input: './src/sandbox.ts',
+        external,
+        output: { file: 'lib/sandbox.js', format: 'es', inlineDynamicImports: true },
+        plugins: plugins({ browser: false }),
+    },
 ];

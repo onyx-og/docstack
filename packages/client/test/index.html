@@ -5,6 +5,16 @@
         <script src="../test/vendor-bundle.js"></script>
         <!-- Load the DocStack UMD bundle -->
         <script src="../lib/index.umd.js"></script>
+        <!--
+          `@docstack/client/sandbox` is a separate entry on purpose, so it is loaded
+          separately here too rather than being folded into the UMD bundle: a test that
+          reached it off `window.docstack` would be testing a shape no application has.
+          The built entry has no imports of its own, so a module script is enough.
+        -->
+        <script type="module">
+            import * as sandbox from '../lib/sandbox.js';
+            window.docstackSandbox = sandbox;
+        </script>
     </head>
     <body>
         <h1>DocStack Client Tests</h1>
