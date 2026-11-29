@@ -76,6 +76,45 @@
   there is no reading under which both the old behaviour and the declared type are
   correct. `decimal` is untouched.
 
+- **A patch declaring an attribute the engine cannot build is refused. Breaking.** Such a
+  patch used to apply: the class document was stored, and nothing could build the class
+  from it. Reads, writes and queries against it failed; `getClasses` - the list of *every*
+  class - failed with it, so one bad attribute took out the workbench; and a write that
+  does not go through the class API, which is what replication and jobs do, was refused as
+  `Class '<name>' not found`, which is untrue and sends the reader looking for a document
+  that is present. It was also terminal. Propagation builds the *previous* class model to
+  diff a schema change against, and the previous model is the broken one, so any later
+  patch touching that class failed to apply - one repairing the attribute as much as one
+  dropping it. The application kept running until the fix shipped, and the fix is what
+  stopped it opening; only removing the class document and its ledger entry by hand got
+  out of it. Reachable only through a patch and unrecoverable once reached, which is what
+  a patch system should refuse up front.
+
+  Every patch in a chain is checked before the chain's transaction opens, so a refusal
+  persists nothing and no part of the chain lands, and the one-off `applyPatch` path checks
+  too - which holds the engine's own system patches to the same rule. No new rules of its
+  own: the check runs the engine's own `new Attribute(...)`, the same construction building
+  the class performs, and reports the message the validator always gave, moved to the
+  moment the patch is written. ADR-0038's `null` drop marker is skipped, and only the
+  attributes a patch *states* are checked, never the merged result: a delta answers for
+  what it writes, and holding it to a predecessor's fault is what would make a repair patch
+  unappliable.
+
+  **What this refuses on the 1.x line that used to apply:** an unknown `type`; `enum` with
+  an empty or absent `values`; `foreign_key` with no `targetClass`; a schema value that is
+  not an attribute model at all; and **any `date` attribute**. `date` is listed in
+  `ATTRIBUTE_TYPES` and has its own model type in `@docstack/shared`, but the validator's
+  `date` case is commented out on this line - the type arrives in 2.0 - so every `date`
+  attribute is unbuildable. A chain carrying one is now refused with
+  `Unsupported schema type: 'date'` instead of installing a class nothing can read. One
+  addition beyond moving the throw: a schema key and its model's own `name` have to agree,
+  because the class registers the attribute under the model's `name` and ignores the key,
+  so `schema: { x: { name: "wrong" } }` quietly delivered an attribute called `wrong`.
+
+  An application already in the broken state is not rescued by this: the model is already
+  stored, and the propagation path that blocks the repair is unchanged. It still needs its
+  class document and ledger entry removed by hand, and that needs its own fix.
+
 ### Fixed
 
 - **A failed write rejects, instead of hanging forever.** Four methods were written as
@@ -183,6 +222,39 @@
   alias detector tested the word *after* the candidate alias instead of the
   candidate, so a clause keyword became the alias and a real alias was refused.
   Every query in the suites wrote `AS t`; the quickstart's form did not work.
+- **A class built from a model is stored as the model states it.** `Class.buildFromModel`,
+  for a model the stack had never held, routed the write through
+  `Class.create(stack, name, type, description, schema)` with `classModel["~class"]` in the
+  description's place, so such a class was persisted with the literal description `"class"`
+  whatever the model said. Three more losses came from the same call: `Class.create` takes
+  no model, so the model's `triggers` never reached the write and the stored class had
+  none; it takes no `ClassBuildOptions` either, so `subscribe: false` was dropped and the
+  caller got the live document feed it had asked not to open - the leak `ClassBuildOptions`
+  exists to avoid; and the `setModel` afterwards hid all of it, leaving the instance
+  describing itself correctly while the document in the database did not, so only a
+  read-back showed the difference. Both halves now instantiate the same way - `Class.get`
+  with the model's own fields, `options` included - and the rev-less half persists after
+  `setModel` rather than before, which is load-bearing for `triggers` specifically. The
+  engine's own internals never relied on any of this: the transaction sweep and the PouchDB
+  plugin already build detached, because a write there would conflict with the batch's own
+  insert (ADR-0043).
+- **A stack that fails to open says so, instead of hanging.** A `DocStack` constructor
+  cannot report anything itself, so the contract is the `ready` event and every consumer
+  waits on it - and a failed open was unobservable twice over. `initStacks` was called from
+  the constructor with no `catch`, so a rejection from `addStack` went nowhere: `ready`
+  never fired, a caller awaiting it waited for an event that would not arrive, and the only
+  trace was an unhandled rejection in the console - the same shape as the async-executor
+  hangs above, nothing to catch and nothing in a log to read. And with no stacks configured
+  there is no `await` in the loop, so the body ran straight through its `ready` dispatch
+  *inside* the constructor, before a caller could attach a listener; an event nobody can
+  observe is the same as no event. Failures are caught per stack now: each one logs,
+  dispatches an `error` event carrying the stack's name, its config and the real cause - the
+  shape the sync handle already uses - and is named in `ready`'s own detail under `failed`
+  with its cause, so a consumer with one listener still learns about it. `ready` then fires
+  as it always did, which is the reading of readiness that lets a locked stack signal it
+  (ADR-0018): the instance is usable for the stacks that opened, and withholding the event
+  from everybody because one database refused is what caused the hang. Catching per stack
+  also stops one unopenable database costing the application every stack listed after it.
 
 ### Changed
 

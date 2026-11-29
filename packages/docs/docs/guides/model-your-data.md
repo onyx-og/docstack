@@ -45,7 +45,7 @@ await Attribute.create(taskClass, 'tags', 'string', 'Tags', { isArray: true });
 await Attribute.create(taskClass, 'notes', 'string', 'Private notes', { encrypted: true });
 ```
 
-`Attribute.create(classObj, name, type, description?, config?)` adds the attribute to the class document and rebuilds its validator. Nine types exist: `string`, `integer`, `decimal`, `boolean`, `date`, `enum`, `object`, `foreign_key` and `reference`.
+`Attribute.create(classObj, name, type, description?, config?)` adds the attribute to the class document and rebuilds its validator. Nine types are named: `string`, `integer`, `decimal`, `boolean`, `date`, `enum`, `object`, `foreign_key` and `reference` - eight of which this line can build. `date` has no validator yet and is refused; hold a date as an ISO-8601 `string` or an epoch `integer` (see [Class and attribute options](../reference/class-and-attribute-options.md#attribute-types)).
 
 The configuration keys every type accepts:
 

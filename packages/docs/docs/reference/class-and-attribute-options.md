@@ -68,11 +68,13 @@ Writes the attribute into the class document and rebuilds the class's validator.
 | `integer` | `z.number()` | `min`, `max` |
 | `decimal` | `z.number()` with a precision refinement | `min`, `max`, `precision` (maximum decimal places) |
 | `boolean` | `z.boolean()` | |
-| `date` | stored as given | `format`, `min`, `max` |
+| `date` | **none on this line** - see below | `format`, `min`, `max` |
 | `enum` | `z.enum(values)` | `values`: a non-empty array of `{ value }` |
 | `object` | `z.object({})` | |
 | `foreign_key` | `z.string()` with an async existence check | `targetClass`: the class the referenced document must belong to |
 | `reference` | bound to a domain | `domain`: the domain name. Cannot be an array. |
+
+`date` is the one type in that list the engine cannot build on this line. It is named in `ATTRIBUTE_TYPES` and has its own model type in `@docstack/shared`, but the validator has no `date` case, so `new Attribute(classObj, name, 'date', ...)` throws `Unsupported schema type: 'date'` and a patch declaring a `date` attribute is refused when it is applied. Hold a date as a `string` (ISO-8601, which is what the type will accept) or an `integer` (epoch milliseconds) until it lands.
 
 Where a `reference` attribute may live follows from the domain's cardinality: on the target class of a `1:N` domain, on the source class of an `N:1` domain, on either side of a `1:1` domain, and nowhere for `N:N`. `Attribute.create` refuses the rest.
 

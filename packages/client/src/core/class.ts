@@ -595,7 +595,7 @@ class Class extends Class_ {
      * 
      * @example
      * ```typescript
-     * await taskClass.addAttribute(new Attribute(taskClass, 'dueDate', 'date', 'Due Date'));
+     * await taskClass.addAttribute(new Attribute(taskClass, 'dueDate', 'string', 'Due Date'));
      * // Or use Attribute.create() for a simpler API
      * ```
      */
