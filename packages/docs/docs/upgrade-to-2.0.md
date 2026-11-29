@@ -65,6 +65,54 @@ The first two are the ones to check your data against. `date` and `object` chang
 - **A failed write rejects instead of hanging.** `updateCard`, `addOrUpdateCard`, `Class.build` and `Domain.build` were written as `new Promise(async …)`, which never forwarded a rejection: the promise never settled. **Code that never handled a rejection from these will now see one** — most visibly a `conflict` when two writes race for one document. That is the one change here that can surface as a new error in working code, so it is worth a look at your error handling before you ship.
 - **These four reject with `Error` objects** rather than bare strings.
 - **`createRelationDoc` returns the relation at the revision it was written at**, so a relation that landed is distinguishable from one that did not.
+- **A patch declaring an attribute the engine cannot build is refused.** Before, it applied and left a class that could not be built: reads and writes to it failed, the whole class list failed with it, and — worst — *any later patch touching that class failed to apply*, so neither repairing nor dropping the attribute was possible. If you have ever seen `getClasses` fail with something like `Invalid attribute type`, that is this, and the chain is where it lives. The symptom changes: instead of one broken class, a **fresh install replays the chain and refuses to open**. Loud, but recoverable — fix the patch and reinstall, which was not previously an option.
+- **A schema key and its attribute's own `name` must agree.** `schema: { x: { name: "wrong", … } }` used to register an attribute called `wrong` and ignore the key, silently. It is refused now.
+- **`docstack.` is a reserved handler-name prefix.** Only relevant if you use `defineHandler` (below), but it is a hard failure: a stack refuses to open if your model registers a name under it, because that prefix is how the engine names its own.
+- **`~Job` documents may carry `handler` instead of `content`.** `content` and `hash` are optional on the class model now, with exactly one of `content` and `handler` required. If you validate job documents yourself, loosen it. The engine's own `Job-Auth-Classic` is a `handler` reference as of this release, so if you read its `content` you will find none.
+
+## Triggers and jobs can be compiled
+
+A trigger's `run` and a job's `content` are JavaScript **stored in a document**, hydrated with `new Function` when they fire. That keeps working and is not going away — end users define triggers, and a string is how they do it. But for logic *you* wrote, 2.0 adds a better form: declare the function in your own code and let the document carry only its name.
+
+```typescript
+import { defineClass, defineHandler, defineModel, a, type InferDoc } from '@docstack/client/model';
+
+type PostDoc = InferDoc<typeof Post>;
+
+export const generateSlug = defineHandler('blog.generateSlug', {
+    kind: 'trigger',
+    run: (doc: PostDoc, ctx) => ({ ...doc, slug: doc.title.toLowerCase().replace(/\s+/g, '-') }),
+});
+
+export const Post = defineClass('Post', {
+    attributes: { title: a.string({ mandatory: true }), slug: a.string() },
+    triggers: [{ name: 'generate-slug', order: 'before', handler: generateSlug }],
+});
+
+export const model = defineModel({ classes: [Post] });
+```
+
+Then hand the registry over when the stack opens: `new DocStack({ name, patches, handlers: model.handlers })`.
+
+What you get for it: TypeScript checks the body against the document type, your build versions it, it runs on a host with no JavaScript interpreter, and it can `import` anything your bundler resolves — which is what makes a real integration possible in a job. What it costs: it ships with your app, so an end user cannot write one, and changing it is a release rather than a data change.
+
+A name that your build does not register is an error **when the stack opens**, not at the first write, and `docstack revision --check` catches it in CI. That is deliberate: the alternative is a write that silently skipped its trigger, and then two devices deriving different data from the same input.
+
+### Sandboxing the bodies you did not write
+
+If you accept end-user trigger bodies, `new Function` is not what you want running them: it has your application's authority and no time limit, so `while (true)` in a body hangs the write pipeline on every device that received the class. 2.0 adds a seam and a sandbox:
+
+```typescript
+import { createWorkerEvaluator } from '@docstack/client/sandbox';
+
+const docstack = new DocStack({ name: 'app', patches, runtime: createWorkerEvaluator({ timeoutMs: 500 }) });
+```
+
+Each body runs in a Worker and is terminated if it outruns its budget, with the write refused rather than applied without its trigger. The trade is that nothing live crosses the boundary: a body that derives from its document works unchanged, and one that reaches `stack` is refused and told to become a compiled handler. [Validate & react with triggers](./guides/triggers.md#sandboxing-a-run-body) has the detail.
+
+`runtime: null` installs no evaluator at all, and then any `run` or `content` body is refused. A stack still opens and authenticates normally, because the engine's own handlers are compiled.
+
+**One thing to plan for.** Nothing here changes today's default: the in-process evaluator is still installed unless you say otherwise, so your existing bodies keep working untouched. A later release makes "none" the default and moves that evaluator out of the client, so that an application which cannot execute code it did not ship is provable from its dependency list. Moving your own logic to compiled handlers now is how you get ahead of it.
 
 ## What changes in packaging
 
@@ -91,6 +139,7 @@ npx docstack init          # a starter model, its first patch, the scripts, an A
 These are part of 2.0 as planned but are **not** in the model-track releases, so they do not affect an upgrade today:
 
 - **An explicit `backend:` option**, selecting the built-in engine or a PouchDB instance, with PouchDB becoming an optional peer dependency.
-- **The handler split**: runtime string triggers and jobs needing an optional plugin, with compiled `handler` references as the first-class form.
+- **The runtime evaluator becoming opt-in**: the default changing from "installed" to "none", and the in-process evaluator moving out of `@docstack/client`. Compiled handlers and the sandbox have landed (above); this is the part that changes a default, so it waits for a release that is allowed to.
+- **A sandbox for Node**, and a way for a sandboxed body to reach the stack under a declared authority — which is what would let an end user's body do anything beyond deriving from its own document.
 
 The embedded-JS port track (`docstack-headless`) is **dropped**, not deferred. A host without a WebView is served by the Rust core instead.
