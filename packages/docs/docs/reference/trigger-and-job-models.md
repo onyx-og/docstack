@@ -28,7 +28,7 @@ Exactly one of `handler`, `run` and `jobId` must be present. A patch writing a t
 | `name` | string | Human-readable. |
 | `description` | string, optional | |
 | `type` | `"system"` or `"user"` | DocStack's own jobs versus the application's. |
-| `workerPlatform` | `"client"`, `"server"` or `"hybrid"` | Where the job is meant to run. |
+| `workerPlatform` | `"client"`, `"server"` or `"hybrid"` | Where the job is meant to run. **Declarative today**: nothing reads it, so a job runs wherever it is executed from. Client/server job routing waits on `@docstack/server` running jobs unattended. |
 | `content` | string, optional | JavaScript defining `execute(stack, params, job)`, with an optional fourth `session` argument. The **runtime** form. |
 | `handler` | string, optional | Instead of `content`: the name of a **compiled** job handler declared with `defineHandler` and registered on the stack. Nothing is evaluated from a string. Exactly one of `content` and `handler` is required. |
 | `hash` | string, optional | SHA-256 hex digest of `content`, computed by the author when the job is written. Required with `content` and verified before every run; a mismatch refuses with `Job content hash mismatch`. Meaningless with `handler`, which is versioned by the application build. |

@@ -243,6 +243,22 @@ that is not the server's own is a `StackOptions`, so `transactions`, `documentKe
   configuration; the same grammar and allow-list discipline as a device, and a host that
   never sleeps makes `@daily@09:00` exact. `POST /jobs/tick` (admin) runs the
   idempotent `tick()` for external schedulers.
+
+  **Open, and owned here: how this meets `JobModel.workerPlatform`.** That field
+  (`"client" | "server" | "hybrid"`) is declared on every `~Job` and **nothing reads it** -
+  a job runs wherever it is executed from, so a `"server"` job fired by a trigger on a
+  device runs on the device. The allow-list above is configuration on the host, which is a
+  different axis: it says what this host will run, not what a job says it needs. The spec
+  to write is whether the host's allow-list is the whole answer, whether `workerPlatform`
+  gates a *device* from running what is marked the host's, or both - and what a `"hybrid"`
+  job means in either case.
+
+  It is wanted for integrations rather than for tidiness. A compiled job handler can call
+  anything its build imports (`ports.md` §5.5), and an integration generally needs a
+  secret, which does not belong in a browser bundle; "this job runs on the host" is the
+  distinction such a job would be written against. Until the host is the thing that runs
+  jobs unattended there is nothing to specify it against, which is why it waits for this
+  track rather than being guessed at in the client.
 - **Upstreams**: `stack.sync({ remote, direction, live, retry })` on the host, with
   internal-document filtering and the schema gate; the node is a hub in front of
   Cloudant or a mirror of another node. Status is exposed on `/health`.

@@ -565,6 +565,29 @@ export interface JobModel extends Document {
     name: string;
     description?: string;
     type: JobType;
+    /**
+     * Where the job is *meant* to run.
+     *
+     * **Declared, not enforced.** Nothing reads this field: a job runs wherever it is
+     * executed from, so a `"server"` job triggered on a device runs on the device. That
+     * is deliberate and the field stays - it is the hook for client/server job routing,
+     * which cannot be specified until `@docstack/server` is the thing that runs jobs
+     * unattended (`ROADMAP.md` "Server", `specs/03-server.md` §7).
+     *
+     * The mechanism forming on the server side is an allow-list in its own configuration
+     * (`jobScheduler.start({ jobs: allow, pinnedHashes })`), not a read of this field, so
+     * the spec that is missing is how the two meet: whether the host's allow-list is the
+     * whole answer, whether this field gates a device from running what it says is the
+     * server's, or both.
+     *
+     * It matters most for integrations. A compiled job handler can call anything its
+     * build can import (`ports.md` §5.5), and an integration usually needs a secret,
+     * which has no business in a browser bundle - so "this one runs on the host" is the
+     * distinction that has to become real before such jobs are written against it.
+     *
+     * Until then: do not read it as a guarantee, and do not wire it half-way. A field
+     * that routes some jobs and not others is worse than one that routes none.
+     */
     workerPlatform: JobWorkerPlatform;
     /**
      * The job body: JavaScript defining `execute(stack, params, job, session)`.
