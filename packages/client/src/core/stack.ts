@@ -10,6 +10,7 @@ import Domain from "./domain.js";
 import PouchDBFind from 'pouchdb-find';
 
 import { getAllSystemPatches, getSystemPatches } from "./datamodel/index.js";
+import { SYSTEM_HANDLER_PREFIX, SYSTEM_HANDLERS } from "./datamodel/handlers.js";
 import {
     Stack,
     StackOptions,
@@ -398,7 +399,20 @@ class ClientStack extends Stack {
         // Store the connection string and options
         this.connection = conn;
         this.options = options;
-        this.handlers = Object.freeze({ ...(options?.handlers ?? {}) });
+        // The engine's own handlers, then the application's. `docstack.` is reserved:
+        // replacing the function that derives key material is not something an
+        // application should be able to do by naming a handler, and an application that
+        // wants different authentication registers its own `~AuthModule` instead - the
+        // indirection that was always there.
+        const supplied = options?.handlers ?? {};
+        const claimed = Object.keys(supplied).filter(name => name.startsWith(SYSTEM_HANDLER_PREFIX));
+        if (claimed.length) {
+            throw new Error(
+                `Handler name(s) ${claimed.join(", ")} use the reserved '${SYSTEM_HANDLER_PREFIX}' ` +
+                "prefix, which is the engine's own. Namespace yours under your application."
+            );
+        }
+        this.handlers = Object.freeze({ ...SYSTEM_HANDLERS, ...supplied });
         this.runtimeEvaluator = resolveEvaluator(options?.runtime);
         this.cryptoEngineDisabled = Boolean(options?.disableCryptoEngine);
         // An explicit name wins: a stack opened on a connection string that is not

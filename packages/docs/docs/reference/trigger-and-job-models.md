@@ -29,8 +29,9 @@ Exactly one of `handler`, `run` and `jobId` must be present. A patch writing a t
 | `description` | string, optional | |
 | `type` | `"system"` or `"user"` | DocStack's own jobs versus the application's. |
 | `workerPlatform` | `"client"`, `"server"` or `"hybrid"` | Where the job is meant to run. |
-| `content` | string | JavaScript defining `execute(stack, params, job)`, with an optional fourth `session` argument. |
-| `hash` | string | SHA-256 hex digest of `content`, computed by the author when the job is written. Mandatory. Verified before every run; a mismatch refuses with `Job content hash mismatch`. |
+| `content` | string, optional | JavaScript defining `execute(stack, params, job)`, with an optional fourth `session` argument. The **runtime** form. |
+| `handler` | string, optional | Instead of `content`: the name of a **compiled** job handler declared with `defineHandler` and registered on the stack. Nothing is evaluated from a string. Exactly one of `content` and `handler` is required. |
+| `hash` | string, optional | SHA-256 hex digest of `content`, computed by the author when the job is written. Required with `content` and verified before every run; a mismatch refuses with `Job content hash mismatch`. Meaningless with `handler`, which is versioned by the application build. |
 | `schedule` | string or `null`, optional | A schedule string for the scheduler; see [Scheduler options](./scheduler-options.md). |
 | `isSingleton` | boolean, optional | When `true`, a run is `SKIPPED` while another run of this job is `RUNNING`. |
 | `isEnabled` | boolean | When `false`, every run is `SKIPPED`. |

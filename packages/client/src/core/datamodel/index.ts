@@ -2,12 +2,6 @@ import { Patch } from "@docstack/shared";
 import semver from "semver";
 
 const syspatches: Patch[] = [];
-const hashContent = async (content: string) => {
-    const data = new TextEncoder().encode(content);
-    const hashBuffer = await globalThis.crypto.subtle.digest('SHA-256', data);
-    return Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
-};
-
 // TODO: implement _rev auto handler:
 // If patches include updates to existing documents, 
 // we need to ensure that the _rev field is handled correctly to avoid conflicts.
@@ -238,54 +232,6 @@ const sys_003: Patch = {
     ]
 };
 
-const classicAuthJobContent = `
-const toHex = (buffer) => Array.from(new Uint8Array(buffer)).map((b) => b.toString(16).padStart(2, "0")).join("");
-
-async function deriveKeyMaterial(password, salt, iterations = 120000, length = 32) {
-    if (!globalThis.crypto || !globalThis.crypto.subtle) {
-        throw new Error("WebCrypto unavailable for key derivation");
-    }
-
-    const encoder = new TextEncoder();
-    const keyMaterial = await globalThis.crypto.subtle.importKey(
-        "raw",
-        encoder.encode(String(password)),
-        { name: "PBKDF2" },
-        false,
-        ["deriveBits"]
-    );
-
-    const derived = await globalThis.crypto.subtle.deriveBits(
-        {
-            name: "PBKDF2",
-            salt: encoder.encode(String(salt)),
-            iterations,
-            hash: "SHA-256",
-        },
-        keyMaterial,
-        length * 8
-    );
-
-    return toHex(derived);
-}
-
-async function execute(_stack, params) {
-    const password = params?.password ?? "";
-    const salt = params?.salt ?? params?.keyDerivationSalt ?? "";
-
-    if (!password) {
-        throw new Error("Password is required for key derivation");
-    }
-    if (!salt) {
-        throw new Error("Salt is required for key derivation");
-    }
-
-    const derivedKey = await deriveKeyMaterial(password, salt);
-    const metadata = { derivedKey, derivedAt: Date.now() };
-    return { metadata };
-}
-`;
-
 const sys_004: Patch = {
     "_id": "~sys-0.0.4",
     "~class": "patch",
@@ -384,8 +330,15 @@ const sys_004: Patch = {
                 "description": { "name": "description", "type": "string", "config": { "isArray": false } },
                 "type": { "name": "type", "type": "string", "config": { "mandatory": true } },
                 "workerPlatform": { "name": "workerPlatform", "type": "string", "config": { "mandatory": true } },
-                "content": { "name": "content", "type": "string", "config": { "mandatory": true } },
-                "hash": { "name": "hash", "type": "string", "config": { "mandatory": true } },
+                // `content` and `hash` are optional because a job may name a compiled
+                // handler instead of carrying a body (`proposal.md` §13). "Exactly one of
+                // `content` and `handler`" is a rule the engine enforces (`Job.create`),
+                // not something a schema can state. Relaxed at the origin as well as in
+                // `~sys-0.0.20`, because 0.0.4's own `Job-Auth-Classic` seed names a
+                // handler and would otherwise fail validation on a fresh stack.
+                "content": { "name": "content", "type": "string", "config": { "mandatory": false } },
+                "hash": { "name": "hash", "type": "string", "config": { "mandatory": false } },
+                "handler": { "name": "handler", "type": "string", "config": { "mandatory": false } },
                 "schedule": { "name": "schedule", "type": "string", "config": { "mandatory": false } },
                 "isSingleton": { "name": "isSingleton", "type": "boolean", "config": { "defaultValue": false } },
                 "isEnabled": { "name": "isEnabled", "type": "boolean", "config": { "mandatory": true, "defaultValue": true } },
@@ -461,8 +414,12 @@ const sys_005: Patch = {
             "description": "Derive key material from password and salt",
             "type": "user",
             "workerPlatform": "client",
-            "content": classicAuthJobContent,
-            "hash": "e63887145113429477843420c388d35116e255403148163f4c4a436f0b8338b1", // Pre-calculated hash
+            // A handler reference rather than a body, converted at the seed for the same
+            // reason as `~User`'s triggers above: `0.0.14`'s system user fires the trigger
+            // that runs this job. The derivation itself is `docstack.classicAuth` in
+            // `./handlers.ts`; `~AuthModule.jobId` still points here, so an application
+            // that supplied its own job is unaffected.
+            "handler": "docstack.classicAuth",
             "isEnabled": true,
             "isSingleton": true,
             "defaultParams": {},
@@ -601,8 +558,15 @@ const sys_007: Patch = {
                     "type": "enum",
                     "config": { "mandatory": true, "values": [{ value: "client" }, { value: "server" }, { value: "hybrid" }] }
                 },
-                "content": { "name": "content", "type": "string", "config": { "mandatory": true } },
-                "hash": { "name": "hash", "type": "string", "config": { "mandatory": true } },
+                // `content` and `hash` are optional because a job may name a compiled
+                // handler instead of carrying a body (`proposal.md` §13). "Exactly one of
+                // `content` and `handler`" is a rule the engine enforces (`Job.create`),
+                // not something a schema can state. Relaxed at the origin as well as in
+                // `~sys-0.0.20`, because 0.0.4's own `Job-Auth-Classic` seed names a
+                // handler and would otherwise fail validation on a fresh stack.
+                "content": { "name": "content", "type": "string", "config": { "mandatory": false } },
+                "hash": { "name": "hash", "type": "string", "config": { "mandatory": false } },
+                "handler": { "name": "handler", "type": "string", "config": { "mandatory": false } },
                 "schedule": { "name": "schedule", "type": "string", "config": { "mandatory": false } },
                 "isSingleton": { "name": "isSingleton", "type": "boolean", "config": { "defaultValue": false } },
                 "isEnabled": { "name": "isEnabled", "type": "boolean", "config": { "mandatory": true, "defaultValue": true } },
@@ -1144,47 +1108,19 @@ const sys_013: Patch = {
             "name": "User",
             "description": "A user class for secure login",
             "~class": "class",
+            // Handler references, not bodies - and converted *here*, at the patch that
+            // first installed them, as well as in `~sys-0.0.20`. A fresh stack applies
+            // this patch and then `0.0.14`, which seeds the `system` user and so fires
+            // both triggers: with bodies here, that write needs an evaluator and an
+            // application could never open with none (`ports.md` §5.2). Rewriting a
+            // historical patch is safe because the ledger records versions rather than
+            // content: a fresh stack gets references from the start, and a stack already
+            // past this version is corrected by `0.0.20`.
             "triggers": [
+                { "name": "ensure-salt", "order": "before", "handler": "docstack.ensureSalt" },
                 {
-                    "name": "ensure-salt",
-                    "order": "before",
-                    "run": `if (!document.keyDerivationSalt) {
-                        const salt = stack.cryptoEngine.generateRandomString(32);
-                        document.keyDerivationSalt = salt;
-                    }
-                    return document;`
-                },
-                {
-                    "name": "auto-wrap-document-key",
-                    "order": "before",
-                    "run": `if (document.password && document.keyDerivationSalt && stack.cryptoEngine.getDocumentKey()) {
-        let shouldRecalculate = true;
-        if (document._id) {
-            try {
-                const currentDoc = await stack.db.get(document._id);
-                if (currentDoc && currentDoc.password === document.password && currentDoc.keyDerivationSalt === document.keyDerivationSalt && currentDoc.wrappedDocumentKey) {
-                    shouldRecalculate = false;
-                    if (!document.wrappedDocumentKey) {
-                        document.wrappedDocumentKey = currentDoc.wrappedDocumentKey;
-                    }
-                }
-            } catch (e) { }
-        }
-        if (shouldRecalculate) {
-            const authModuleId = document.authMethod || "AuthMod-Classic";
-            const authModule = await stack.db.get(authModuleId);
-            const jobId = authModule.jobId;
-            const run = await stack.jobEngine.executeJob(jobId, {
-                password: document.password,
-                salt: document.keyDerivationSalt,
-                keyDerivationSalt: document.keyDerivationSalt,
-            });
-            const derivedKey = (run.finalMetadata)?.derivedKey ?? (run.initialMetadata)?.derivedKey;
-            const wrappedKey = await stack.cryptoEngine.wrapDocumentKey(stack.cryptoEngine.getDocumentKey(), derivedKey);
-            document.wrappedDocumentKey = wrappedKey;
-        }
-    }
-    return document;`
+                    "name": "auto-wrap-document-key", "order": "before",
+                    "handler": "docstack.autoWrapDocumentKey"
                 }
             ],
             "schema": {
@@ -1529,7 +1465,67 @@ const sys_019: Patch = {
     ]
 };
 
-syspatches.push(sys_011, sys_012, sys_013, sys_014, sys_015, sys_016, sys_017, sys_018, sys_019);
+/**
+ * The engine's own handler bodies stop being source.
+ *
+ * `~User`'s two triggers and the job the second one calls were JavaScript strings in this
+ * datamodel, which made password authentication replicated source and meant every
+ * application evaluated three strings before it could log anybody in. They are compiled
+ * handlers now (`./handlers.ts`, `proposal.md` §13), and this patch points the documents
+ * at them by name.
+ *
+ * Two things this unlocks, both from `ports.md` §5. An application can now install no
+ * runtime evaluator at all and still open a stack, which is §5.2's claim and was
+ * unreachable while the engine needed one itself. And a sandbox becomes worth building:
+ * §5.5 - one that had to keep these three working would have to expose `cryptoEngine`,
+ * `db.get` and the job engine to every body.
+ *
+ * `triggers` is restated whole, which is how a trigger list changes - only `schema` merges
+ * per key (ADR-0038). The job keeps its `~AuthModule` indirection, so an application that
+ * supplied its own authentication job is unaffected; its `content` and `hash` are emptied
+ * rather than deleted, because a patch document merges and cannot remove a key.
+ */
+const sys_020: Patch = {
+    "_id": "~sys-0.0.20",
+    "~class": "patch",
+    "version": "0.0.20",
+    "target": "system",
+    "changelog": "### Schema Patch: v0.0.20\n#### ~Job gains `handler` and relaxes `content`/`hash`\\n#### The engine's own triggers and auth job become compiled handlers",
+    "docs": [
+        {
+            "_id": "~Job",
+            "_rev": "auto",
+            "~class": "class",
+            "schema": {
+                "content": { "name": "content", "type": "string", "config": { "mandatory": false } },
+                "hash": { "name": "hash", "type": "string", "config": { "mandatory": false } },
+                "handler": { "name": "handler", "type": "string", "config": { "mandatory": false } }
+            }
+        },
+        {
+            "_id": "~User",
+            "_rev": "auto",
+            "~class": "class",
+            "triggers": [
+                { "name": "ensure-salt", "order": "before", "handler": "docstack.ensureSalt" },
+                {
+                    "name": "auto-wrap-document-key", "order": "before",
+                    "handler": "docstack.autoWrapDocumentKey"
+                }
+            ]
+        },
+        {
+            "_id": "Job-Auth-Classic",
+            "_rev": "auto",
+            "~class": "~Job",
+            "handler": "docstack.classicAuth",
+            "content": "",
+            "hash": ""
+        }
+    ]
+};
+
+syspatches.push(sys_011, sys_012, sys_013, sys_014, sys_015, sys_016, sys_017, sys_018, sys_019, sys_020);
 
 /**
  * Every document id the system patches seed.
@@ -1555,11 +1551,11 @@ export const SYSTEM_SEEDED_DOC_IDS: readonly string[] = Object.freeze([
 ]);
 
 export async function getSystemPatches(currentVersion: string) {
-    const classicAuthJobHash = await hashContent(classicAuthJobContent);
-    const jobAuthClassic = sys_005.docs.find(d => d._id === 'Job-Auth-Classic');
-    if (jobAuthClassic) {
-        (jobAuthClassic as any).hash = classicAuthJobHash;
-    }
+    // The auth job's content hash used to be recomputed here and patched into the seed,
+    // because the body lived in this module and a stale literal would have failed
+    // verification. The body is a compiled handler now (`./handlers.ts`), so there is no
+    // content to hash and nothing to fix up: a handler is versioned by the application
+    // build.
 
     // Hand back copies, never the module-level definitions themselves. A consumer that
     // mutates what it is given (or a future change inside applyPatch) would otherwise
@@ -1572,8 +1568,5 @@ export async function getSystemPatches(currentVersion: string) {
 }
 
 export async function getAllSystemPatches() {
-    const classicAuthJobHash = await hashContent(classicAuthJobContent);
-    const jobAuthClassic = sys_005.docs.find(d => d._id === 'Job-Auth-Classic');
-    if (jobAuthClassic) { (jobAuthClassic as any).hash = classicAuthJobHash; }
     return syspatches.sort((a, b) => semver.compare(a.version, b.version));
 }

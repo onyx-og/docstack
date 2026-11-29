@@ -566,8 +566,26 @@ export interface JobModel extends Document {
     description?: string;
     type: JobType;
     workerPlatform: JobWorkerPlatform;
-    content: string;
-    hash: string;
+    /**
+     * The job body: JavaScript defining `execute(stack, params, job, session)`.
+     *
+     * The **runtime** half, evaluated from source and verified against {@link hash}.
+     * Optional since the compiled layer landed: exactly one of `content` and `handler`.
+     */
+    content?: string;
+    /**
+     * SHA-256 of {@link content}, hex-encoded. Required with `content`, meaningless
+     * without it - a compiled handler is versioned by the application build.
+     */
+    hash?: string;
+    /**
+     * A **compiled** handler, by name, instead of a body (`proposal.md` §13).
+     *
+     * Nothing is evaluated from a string, so the job runs on a host with no interpreter -
+     * and an application can be unable to evaluate one at all (`ports.md` §5.2). A
+     * compiled job's `requiresKey` comes from its declaration.
+     */
+    handler?: string;
     schedule?: string | null;
     isSingleton?: boolean;
     isEnabled: boolean;

@@ -57,9 +57,26 @@ export class Job {
      * @throws Error if the content hash doesn't match
      */
     public static async create(model: JobModel, stack: ClientStack): Promise<Job> {
-        const computed = await calculateHash(model.content);
-        if (computed !== model.hash) {
-            throw new Error(`Job content hash mismatch for ${model._id}`);
+        // Exactly one of the two, and the engine says which is missing rather than
+        // failing later on an empty body (`proposal.md` §13).
+        const stated = ([
+            ["handler", model.handler], ["content", model.content],
+        ] as const).filter(([, value]) => value !== undefined && value !== null && value !== "");
+        if (stated.length !== 1) {
+            throw new Error(
+                stated.length === 0
+                    ? `Job '${model._id}' states neither 'handler' nor 'content'; it has nothing to run.`
+                    : `Job '${model._id}' states both 'handler' and 'content'; exactly one may be set.`
+            );
+        }
+        // The hash guards a *body*. A compiled handler has none to guard: it is a function
+        // in the application's build, versioned by that build, and a hash of nothing would
+        // only be a field to keep in step.
+        if (model.content) {
+            const computed = await calculateHash(model.content);
+            if (computed !== model.hash) {
+                throw new Error(`Job content hash mismatch for ${model._id}`);
+            }
         }
         return new Job(model, stack);
     }
@@ -84,12 +101,27 @@ export class Job {
      * @throws {RuntimeHandlerUnavailableError} If the stack evaluates no runtime bodies.
      */
     private async evaluate(params: Record<string, any>, session?: StackSession): Promise<any> {
+        // Compiled first (`ports.md` §5.1): a registered function, resolved by a lookup,
+        // with no evaluation involved and nothing to sandbox.
+        if (this.model.handler) {
+            const handler = this.stack.getHandler(this.model.handler);
+            if (!handler || handler.kind !== "job") {
+                throw new Error(
+                    `Job '${this.model._id}' names the compiled handler '${this.model.handler}', ` +
+                    `which is ${handler ? `declared as a '${handler.kind}' handler` : "not registered"}.`
+                );
+            }
+            return await handler.fn(
+                this.stack as any, params,
+                { name: this.model.name, phase: "post", version: this.model._id }
+            );
+        }
         const evaluator = this.stack.getRuntimeEvaluator();
         if (!evaluator) {
             throw new RuntimeHandlerUnavailableError("job", this.model.name, `job '${this.model._id}'`);
         }
         return await evaluator.evaluateJob({
-            source: this.model.content,
+            source: this.model.content ?? "",
             name: this.model.name,
             job: this.model,
             stack: this.stack as any,

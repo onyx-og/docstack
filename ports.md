@@ -362,28 +362,41 @@ behaviour is unchanged; `runtime: null` installs none, and a runtime body then r
 a typed `RuntimeHandlerUnavailableError` rather than running. §5.1's resolution order is
 unaffected: a compiled handler is a lookup and never reaches an evaluator.
 
-**What the extraction found, which changes the order of what comes next.** The engine's own
-datamodel depends on the runtime layer in three places, chained: `~User` carries two `run`
-triggers, and the second (`auto-wrap-document-key`) calls `stack.jobEngine.executeJob` on
-the `~Job` `Job-Auth-Classic`, whose `content` is another body. **Password authentication is
-implemented as replicated JavaScript.** So:
+**What the extraction found.** The engine's own datamodel depended on the runtime layer in
+three chained places: `~User` carried two `run` triggers, and the second
+(`auto-wrap-document-key`) called `stack.jobEngine.executeJob` on the `~Job`
+`Job-Auth-Classic`, whose `content` was another body. **Password authentication was
+implemented as replicated JavaScript**, so `runtime: null` could not open a stack at all,
+and a sandbox would have had to expose `cryptoEngine`, `db.get` and the job engine to every
+body to keep the engine working - most of what a sandbox exists to withhold (§5.5).
 
-- `runtime: null` does not open a stack at all today - it fails while the system patches
-  apply. §5.2's claim that an application can be *unable* to execute end-user code is not
-  reachable until those three are compiled handlers.
-- More important for §5.2 itself: a sandbox that must keep the engine's own bodies working
-  has to expose `cryptoEngine`, `db.get` and the job engine to **every** body, which is
-  most of what a sandbox exists to withhold. Converting the system bodies is therefore a
-  **prerequisite for a meaningfully restricted sandbox**, not a tidy-up after one.
-- What a host can do today is *wrap* the shipped evaluator - delegate the bodies it ships,
-  refuse the rest. That closes the path by which a replicated class document executes,
-  without waiting for either of the above, and is tested.
+**All three are compiled handlers as of 2026-11-29** (`core/datamodel/handlers.ts`,
+`~sys-0.0.20`), which is what makes the rest of §5.2 worth building:
 
-Also found, pre-existing and unrelated to the seam: `auto-wrap-document-key` reads the
-auth job's result without checking its status (`run.finalMetadata?.derivedKey`), and
-`executeJob` records a failed run and *returns* it rather than throwing. So any failure of
-that job becomes `Cannot read properties of undefined (reading 'length')` from inside
-`wrapDocumentKey`, instead of saying the auth job failed. Worth a guard and a named error.
+- **`runtime: null` opens a stack, seeds a user and authenticates, evaluating nothing.**
+  §5.2's claim is reachable: an application that installs no evaluator cannot execute code
+  that arrived as data, and still works. Tested.
+- An evaluator now sees **application bodies only**. That is what lets the facade of §5.5
+  be small: it has to serve user code, not ours.
+- `~Job` gained `handler` and relaxed `content`/`hash`, so the `~Job` carrier matches
+  `TriggerModel` and `PatchJob` - all three can name a compiled handler. `Job.create`
+  enforces exactly one of `content` and `handler`, and the content hash guards a body only.
+- `docstack.` is reserved: an application cannot take over key derivation by naming a
+  handler. One that wants different authentication registers its own `~AuthModule`, the
+  indirection that always existed.
+- The patches were converted **at their origin as well as in `~sys-0.0.20`**, because
+  `0.0.14` seeds the `system` user and so fires both triggers: with bodies at the origin, a
+  fresh stack needs an evaluator on the way up however the end state looks. Rewriting a
+  historical patch is safe here because the ledger records versions rather than content.
+
+Fixed on the way, pre-existing: `auto-wrap-document-key` read the auth job's result without
+checking its status, and `executeJob` records a failed run and *returns* it rather than
+throwing - so any failure of that job surfaced as `Cannot read properties of undefined
+(reading 'length')` from inside `wrapDocumentKey`. The compiled handler checks, and names
+the job, the user and the run status.
+
+What a host can also do, and is tested: *wrap* the shipped evaluator - delegate the bodies
+it ships, refuse the rest.
 
 Still not built: §5.2's sandbox itself, and the separate package. The seam is what makes
 both a swap rather than a rewrite - and `core/runtime/index.ts` is the module that moves
@@ -495,11 +508,12 @@ authorship clause stands unanswered.
 
 #### Consequence for sequencing
 
-This makes converting the engine's own runtime bodies (§5.4) a prerequisite rather than a
-tidy-up. Under this model they are the awkward cases: `Job-Auth-Classic` needs the document
-key and runs *while the stack opens*, before any session exists, so it can neither inherit
-a session nor sensibly declare scopes. Compiling the three takes them out of the sandbox's
-requirements entirely, which is what lets the facade be small enough to be worth having.
+This made converting the engine's own runtime bodies (§5.4) a prerequisite rather than a
+tidy-up: under this model they were the awkward cases, since `Job-Auth-Classic` needs the
+document key and runs *while the stack opens*, before any session exists, so it could
+neither inherit a session nor sensibly declare scopes. **Done 2026-11-29** - the three are
+compiled, an evaluator sees application bodies only, and the facade therefore has to serve
+user code rather than ours.
 
 ## 6. Postgres store — requirements that must hold
 

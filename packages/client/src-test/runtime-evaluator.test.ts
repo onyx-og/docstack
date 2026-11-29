@@ -118,41 +118,117 @@ describe("the runtime evaluator", () => {
         expect(result.seen[0].hasStack).toBe(true);
         expect(result.seen[0].hasClass).toBe(true);
 
-        // Worth stating, because it is what the next section is about: the engine's own
-        // `~User` class carries two `run` triggers, and they came through this evaluator
-        // too. The runtime layer is not only for application code today.
-        expect(result.systemTriggersSeen).toContain("ensure-salt");
-        expect(result.systemTriggersSeen).toContain("auto-wrap-document-key");
+        // And nothing else came through. `authenticate` fires the engine's own two
+        // `~User` triggers, which used to arrive here as bodies; they are compiled
+        // handlers since `~sys-0.0.20`, so an evaluator now sees application bodies only.
+        expect(result.systemTriggersSeen).toEqual([]);
     });
 
-    it("cannot be removed outright yet, because the engine's own datamodel needs one", async ({ docStackPage }) => {
+    it("can be removed outright: a stack opens, and authenticates, evaluating nothing", async ({ docStackPage }) => {
         const result = await docStackPage.evaluate(async () => {
             const { DocStack } = (window as any).docstack;
             const docStack = new DocStack();
             const name = `runtime-none-${Date.now()}`;
+
+            // `ports.md` §5.2's claim, now reachable: an application that installs no
+            // evaluator cannot execute code that arrived as data - and still works. Until
+            // the engine's own three bodies were compiled (`~sys-0.0.20`) this open failed
+            // while the system patches applied, because password authentication *was*
+            // replicated JavaScript.
+            const stack = await docStack.addStack({
+                name, documentKey: "0".repeat(64), runtime: null,
+            });
+            const evaluator = (stack as any).getRuntimeEvaluator();
+
+            // Authentication is the hard part: `~User` has two triggers and the second
+            // runs the job that derives key material. All three are compiled now.
+            await stack.authenticate({ username: "system", password: "system" });
+            const userClass = await stack.getClassModel("~User");
+            const groupModel = await stack.getClassModel("~Group");
+            await stack.createDoc("Group-Rt", "~Group", groupModel?.schema ?? {}, {
+                _id: "Group-Rt", "~class": "~Group", name: "Rt",
+            } as any);
+            await stack.createDoc("user-rt", "~User", userClass?.schema ?? {}, {
+                _id: "user-rt", "~class": "~User", username: "rt-user", password: "rt-pass",
+                groupId: ["Group-Rt"], authMethod: "AuthMod-Classic",
+            } as any);
+            const user: any = await stack.db.get("user-rt");
+
+            // And a runtime body still refuses, which is the other half of the claim.
+            let refusal: any = null;
+            try {
+                await stack.applyPatch({
+                    "~class": "patch", version: "9.0.0", target: "app", changelog: "a runtime trigger",
+                    docs: [{
+                        _id: "Bodied", "~class": "class", active: true, name: "Bodied", description: "d",
+                        schema: { title: { name: "title", type: "string", config: { mandatory: true } } },
+                        triggers: [{ name: "stamp", order: "before", run: "return document;" }],
+                    }],
+                } as any);
+                await (await stack.getClass("Bodied"))!.addCard({ title: "t" });
+            } catch (error: any) {
+                refusal = { name: error?.name, message: String(error?.message ?? error) };
+            }
+
+            await docStack.removeStack(name, { destroy: true });
+            return {
+                opened: true,
+                evaluator,
+                triggerNames: (userClass?.triggers ?? []).map((t: any) => t.name),
+                triggerHandlers: (userClass?.triggers ?? []).map((t: any) => t.handler),
+                triggerBodies: (userClass?.triggers ?? []).map((t: any) => t.run ?? null),
+                saltLength: typeof user?.keyDerivationSalt === "string" ? user.keyDerivationSalt.length : 0,
+                wrapped: typeof user?.wrappedDocumentKey === "string" && user.wrappedDocumentKey.length > 0,
+                refusal,
+            };
+        });
+
+        // It opened with no evaluator at all.
+        expect(result.opened).toBe(true);
+        expect(result.evaluator).toBe(null);
+
+        // The engine's own triggers are references now, with no bodies left in the
+        // document that replicates.
+        expect(result.triggerNames).toEqual(["ensure-salt", "auto-wrap-document-key"]);
+        expect(result.triggerHandlers).toEqual(["docstack.ensureSalt", "docstack.autoWrapDocumentKey"]);
+        expect(result.triggerBodies).toEqual([null, null]);
+
+        // Both of them ran: a salt was generated, and the document key was wrapped under
+        // material the compiled auth job derived. 32 bytes, hex-encoded.
+        expect(result.saltLength).toBe(64);
+        expect(result.wrapped).toBe(true);
+
+        // A body that arrived as data is still refused, which is the point.
+        expect(result.refusal?.name).toBe("RuntimeHandlerUnavailableError");
+        expect(result.refusal?.message).toContain("No runtime evaluator is installed");
+    });
+
+    it("reserves its own handler namespace, so authentication cannot be replaced by naming it", async ({ docStackPage }) => {
+        const result = await docStackPage.evaluate(async () => {
+            const { DocStack, defineHandler } = (window as any).docstack;
+            const docStack = new DocStack();
             let message: string | null = null;
             try {
-                await docStack.addStack({ name, documentKey: "0".repeat(64), runtime: null });
+                await docStack.addStack({
+                    name: `runtime-claim-${Date.now()}`, documentKey: "0".repeat(64),
+                    handlers: {
+                        "docstack.classicAuth": defineHandler("docstack.classicAuth", {
+                            kind: "job",
+                            execute: async () => ({ metadata: { derivedKey: "0".repeat(64) } }),
+                        }),
+                    },
+                });
             } catch (error: any) {
                 message = String(error?.message ?? error);
             }
-            return { message, opened: docStack.getStack(name) !== undefined };
+            return { message };
         });
 
-        // `ports.md` §5.2's claim is that an application not installing a runtime plugin
-        // *cannot* execute end-user code, auditable from its dependency list. The seam now
-        // makes that expressible - and immediately shows it is not yet reachable: the
-        // system datamodel's own `~User` class carries two `run` triggers, applied while
-        // the stack opens, so a stack with no evaluator does not open at all.
-        //
-        // This test exists to pin that, not to bless it. Converting those two to compiled
-        // handlers is what makes `runtime: null` usable - and it is a prerequisite for a
-        // *restricted* sandbox too, because a sandbox that must keep the engine's own
-        // triggers working has to expose `cryptoEngine` and `db.get` to every body, which
-        // is most of what a sandbox is meant to withhold.
-        expect(result.opened).toBe(false);
-        expect(result.message).toContain("No runtime evaluator is installed");
-        expect(result.message).toContain("ensure-salt");
+        // Deriving key material is not something an application should be able to take
+        // over by naming a handler. One that wants different authentication registers its
+        // own `~AuthModule` pointing at its own job - the indirection that always existed.
+        expect(result.message).toContain("docstack.classicAuth");
+        expect(result.message).toContain("reserved");
     });
 
     it("can be wrapped to allow some bodies and refuse the rest, which works today", async ({ docStackPage }) => {
