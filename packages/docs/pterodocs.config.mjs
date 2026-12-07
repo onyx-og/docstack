@@ -31,6 +31,7 @@ export default {
   },
 
   layout: {
+    header: true,
     kind: 'two-column',
     navWidth: '25%',
     mainWidth: '75%',
@@ -38,6 +39,15 @@ export default {
     breadcrumb: true,
     pagination: true,
     childIndex: 'auto',
+  },
+
+  // `pterodocs sync --blog` publishes the Docusaurus blog -- the release notes
+  // -- as ordinary WordPress posts. Their URLs are the site's to decide, so
+  // the category is what lines them up with the documentation.
+  blog: {
+    // Spelled out rather than derived from target.root, which would title-case
+    // the slug to "Docstack".
+    categoryPath: ['Products', 'DocStack', 'Release notes'],
   },
 
   render: {
