@@ -47,7 +47,10 @@
     "build:docs": "npm run -w packages/docs build",
     "sync:docs:wp": "npm run -w packages/docs wp:sync --",
     "publish:docs": "npm run -w packages/docs wp:sync",
-    "publish:docs:dry": "npm run -w packages/docs wp:sync:dry"
+    "publish:docs:dry": "npm run -w packages/docs wp:sync:dry",
+    "release:version": "node scripts/release/version.mjs",
+    "release:dry": "node scripts/release/publish.mjs",
+    "release:publish": "node scripts/release/publish.mjs --publish"
   },
   "devDependencies": {
     "@babel/core": "^7.24.0",

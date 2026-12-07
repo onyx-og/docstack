@@ -37,6 +37,37 @@ Cross-package/integration tests exist for scenarios spanning multiple packages (
 
 It does **not** run `@docstack/server` (it does not currently compile), `@docstack/ui`'s smoke test (it needs a production build and a served app — it is a pre-publish gate), `@docstack/abe` or the adapter submodules. The workflow's own header says why for each, and what it would take to add one. A red run there means the change is broken, so anything added to that file should be green locally first.
 
+## Releasing 2.0 prereleases
+
+The 2.0 line is published to npm as prereleases (`2.0.0-beta.N`) under the `beta`
+dist-tag, so applications can depend on `@docstack/*@beta` instead of building this
+repository. Versions follow [2.0.md §5](2.0.md): the packages move together as one line.
+`latest` stays on the 0.x releases until 2.0.0 itself ships.
+
+The release set lives in [`scripts/release/packages.mjs`](scripts/release/packages.mjs):
+`shared`, `abe`, `client`, `cli` and `react`, in publish order. `@docstack/server` joins
+once it compiles, and the pouchdb adapters join at a later beta.
+
+1. **Version.** `npm run release:version -- 2.0.0-beta.1` sets the version on every package
+   in the set. It pins their internal `@docstack/*` dependencies, including the server's,
+   to exactly that version and sets `publishConfig.tag` to `beta`. Then run
+   `npm install --package-lock-only`, review the diff and commit it.
+2. **Gate.** Run the suites from the table above for the released packages, and the
+   `examples/react-todo` checks.
+3. **Dry run.** `npm run release:dry` builds the whole set, then runs
+   `npm publish --dry-run --tag beta` for each package. Check the file lists it prints.
+4. **Publish.** Start from a clean tree and `npm login`, then run `npm run release:publish`.
+   It refuses a stable version, a set that is not in step, a dirty tree, or no npm
+   login. It skips packages already on the registry at that version, so a failed run can
+   be rerun. When it finishes it prints each package's dist-tags.
+
+A package that has never been published may have `latest` pointed at its first beta by
+the registry, because it has no `latest` yet. The script reports it if that happens. It
+never moves `latest` on packages that already have one.
+
+Consumers install with `npm install @docstack/client@beta` or pin an exact version.
+Note that a caret range like `^2.0.0-beta.0` also accepts later betas.
+
 ## `@docstack/client`'s Playwright suite — what to know
 
 This package's tests run in a real Chromium instance loading the actual compiled library, so a few things are worth knowing before you run it:
