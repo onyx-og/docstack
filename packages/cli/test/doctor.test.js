@@ -188,6 +188,10 @@ test("finds a second copy of zod, and grades it by whether the majors differ", (
         "node_modules/zod/package.json": JSON.stringify({ name: "zod", version: appZod }),
         "node_modules/@docstack/shared/package.json":
             JSON.stringify({ name: "@docstack/shared", version: "0.1.0" }),
+        // A client on the same major as that shared: otherwise the probe resolves the
+        // workspace's own client (2.x), and the client/shared major check fires as well.
+        "node_modules/@docstack/client/package.json":
+            JSON.stringify({ name: "@docstack/client", version: "0.3.2" }),
         "node_modules/@docstack/shared/node_modules/zod/package.json":
             JSON.stringify({ name: "zod", version: nestedZod }),
     });

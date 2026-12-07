@@ -1,6 +1,6 @@
 {
     "name": "@docstack/abe",
-    "version": "0.1.1",
+    "version": "2.0.0-beta.0",
     "description": "CP-ABE (AC17) primitives for DocStack cryptographic access scopes: rabe compiled to WASM, policy normalization, CEK wrap/unwrap (ADR-0045)",
     "type": "module",
     "main": "lib/index.js",
@@ -23,7 +23,8 @@
     },
     "src": "src/index.ts",
     "publishConfig": {
-        "access": "public"
+        "access": "public",
+        "tag": "beta"
     },
     "scripts": {
         "build": "npx tsc -build --force ./tsconfig.json && node scripts/copy-wasm.mjs",

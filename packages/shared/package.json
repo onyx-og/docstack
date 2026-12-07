@@ -1,11 +1,12 @@
 {
     "name": "@docstack/shared",
-    "version": "0.1.1",
+    "version": "2.0.0-beta.0",
     "main": "lib/index.js",
     "src": "src/index.ts",
     "type": "module",
     "publishConfig": {
-        "access": "public"
+        "access": "public",
+        "tag": "beta"
     },
     "description": "Shared utilities and types for docstack packages",
     "author": "Onyx <hello@onyx.ac> (https://onyx.ac)",
